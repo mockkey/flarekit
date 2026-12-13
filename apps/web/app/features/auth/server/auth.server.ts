@@ -3,8 +3,10 @@ import { ResetPasswordEmail, WelcomeEmail } from "@flarekit/email";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { apiKey, createAuthMiddleware } from "better-auth/plugins";
+import { renderToStaticMarkup } from "react-dom/server";
 import { Resend } from "resend";
 import { hashPassword, verifyPassword } from "../crypto.server";
+import { sendViaSequenzy } from "./sequenzy";
 import { StripeClient } from "./stripe";
 let _auth: ReturnType<typeof betterAuth>;
 import { env } from "cloudflare:workers";
@@ -45,15 +47,37 @@ export const serverAuth = () => {
         autoSignIn: true,
         requireEmailVerification: false,
         sendResetPassword: async ({ user, url }) => {
+          const emailEnv = env as unknown as Record<string, string | undefined>;
+          const provider = emailEnv.EMAIL_PROVIDER?.toLowerCase();
+          const useSequenzy =
+            provider === "sequenzy" ||
+            (provider !== "resend" &&
+              Boolean(emailEnv.SEQUENZY_API_KEY && !env.RESEND_API_KEY));
+          const template = ResetPasswordEmail({
+            username: user.name,
+            resetUrl: url,
+          });
+          if (useSequenzy && emailEnv.SEQUENZY_API_KEY) {
+            await sendViaSequenzy(
+              {
+                from: emailEnv.SEQUENZY_FROM || "Flarekit <reset@mockkey.com>",
+                to: [user.email],
+                subject: "Reset Your Password",
+                html: renderToStaticMarkup(template),
+              },
+              {
+                apiKey: emailEnv.SEQUENZY_API_KEY,
+                apiUrl: emailEnv.SEQUENZY_API_URL,
+              },
+            );
+            return;
+          }
           const resend = new Resend(env.RESEND_API_KEY);
           await resend.emails.send({
             from: "Flarekit <reset@mockkey.com>",
             to: [user.email],
             subject: "Reset Your Password",
-            react: ResetPasswordEmail({
-              username: user.name,
-              resetUrl: url,
-            }),
+            react: template,
           });
         },
         password: {
@@ -76,15 +100,37 @@ export const serverAuth = () => {
             const verificationUrl = `${
               env.BETTER_AUTH_URL
             }/api/auth/verify-email?token=${token}&callbackURL=${"/dashboard"}`;
+            const emailEnv = env as unknown as Record<string, string | undefined>;
+            const provider = emailEnv.EMAIL_PROVIDER?.toLowerCase();
+            const useSequenzy =
+              provider === "sequenzy" ||
+              (provider !== "resend" &&
+                Boolean(emailEnv.SEQUENZY_API_KEY && !env.RESEND_API_KEY));
+            const template = WelcomeEmail({
+              username: user.name,
+              verifyUrl: verificationUrl,
+            });
+            if (useSequenzy && emailEnv.SEQUENZY_API_KEY) {
+              await sendViaSequenzy(
+                {
+                  from: emailEnv.SEQUENZY_FROM || "Flarekit <welcome@mockkey.com>",
+                  to: [user.email],
+                  subject: "welcome",
+                  html: renderToStaticMarkup(template),
+                },
+                {
+                  apiKey: emailEnv.SEQUENZY_API_KEY,
+                  apiUrl: emailEnv.SEQUENZY_API_URL,
+                },
+              );
+              return;
+            }
             const resend = new Resend(env.RESEND_API_KEY);
             await resend.emails.send({
               from: "Flarekit <welcome@mockkey.com>",
               to: [user.email],
               subject: "welcome",
-              react: WelcomeEmail({
-                username: user.name,
-                verifyUrl: verificationUrl,
-              }),
+              react: template,
             });
           }
         },
